@@ -3,7 +3,7 @@ import {existsSync, readFileSync, statSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {extname, join, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {generateWeeklyDates} from '../src/date.js';
+import {generateWeeklyDates, isBookingNotStarted, isValidTimeRange} from '../src/date.js';
 import {db} from './db.js';
 
 const distDir = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
@@ -37,9 +37,6 @@ const getCurrentLocalDateTime = (now = new Date()) => {
     time: `${hours}:${minutes}`,
   };
 };
-
-const isBookingNotStarted = (booking, current = getCurrentLocalDateTime()) =>
-  booking.date > current.date || (booking.date === current.date && booking.startTime > current.time);
 
 const send = (response, status, body) => {
   response.writeHead(status, {'content-type': 'application/json; charset=utf-8'});
@@ -240,6 +237,34 @@ createServer(async (request, response) => {
     }
 
     return send(response, 200, {ok: true, id: bookingId, status: 'cancelled', cancelledIds});
+  }
+
+  const rescheduleMatch = url.pathname.match(/^\/api\/bookings\/(\d+)\/reschedule$/);
+  if (request.method === 'PATCH' && rescheduleMatch) {
+    const bookingId = Number(rescheduleMatch[1]);
+    let raw = '';
+    for await (const chunk of request) raw += chunk;
+    let payload = {};
+    if (raw.trim()) {
+      payload = JSON.parse(raw);
+    }
+
+    const existing = db
+      .prepare('SELECT id, room_id AS roomId, status, date, start_time AS startTime, end_time AS endTime FROM bookings WHERE id = ?')
+      .get(bookingId);
+    if (!existing) return send(response, 404, {error: 'Không tìm thấy lịch đặt'});
+
+    const {startTime, endTime} = payload;
+    if (!isValidTimeRange(startTime, endTime)) {
+      return send(response, 400, {error: 'Khung giờ không hợp lệ'});
+    }
+
+    const current = getCurrentLocalDateTime();
+    if (existing.status !== 'booked' || !isBookingNotStarted(existing, current)) {
+      return send(response, 409, {error: 'Chỉ đổi được lịch đang đặt và chưa bắt đầu'});
+    }
+
+    return send(response, 501, {error: 'Chức năng lưu giờ mới chưa triển khai'});
   }
   if (url.pathname.startsWith('/api/')) {
     return send(response, 404, {error: 'Không tìm thấy'});
